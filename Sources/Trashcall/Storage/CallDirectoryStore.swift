@@ -181,19 +181,29 @@ public final class CallDirectoryStore: @unchecked Sendable {
 
     public func insertBlockingBatch(_ numbers: [Int64]) throws {
         guard let database = db, !numbers.isEmpty else { return }
-        var stmt: OpaquePointer?
-        let sql = "INSERT OR IGNORE INTO blocking_numbers (phone_number) VALUES (?);"
-        guard sqlite3_prepare_v2(database, sql, -1, &stmt, nil) == SQLITE_OK else {
+        var insertStmt: OpaquePointer?
+        var deleteIdentStmt: OpaquePointer?
+        let insertSql = "INSERT OR IGNORE INTO blocking_numbers (phone_number) VALUES (?);"
+        let deleteIdentSql = "DELETE FROM identification_numbers WHERE phone_number = ?;"
+        guard sqlite3_prepare_v2(database, insertSql, -1, &insertStmt, nil) == SQLITE_OK else {
             throw StoreError.prepareFailed(String(cString: sqlite3_errmsg(database)))
         }
-        defer { sqlite3_finalize(stmt) }
+        defer { sqlite3_finalize(insertStmt) }
+        guard sqlite3_prepare_v2(database, deleteIdentSql, -1, &deleteIdentStmt, nil) == SQLITE_OK else {
+            throw StoreError.prepareFailed(String(cString: sqlite3_errmsg(database)))
+        }
+        defer { sqlite3_finalize(deleteIdentStmt) }
 
         for num in numbers {
-            sqlite3_reset(stmt)
-            sqlite3_bind_int64(stmt, 1, num)
-            let step = sqlite3_step(stmt)
-            if step != SQLITE_DONE {
+            sqlite3_reset(insertStmt)
+            sqlite3_bind_int64(insertStmt, 1, num)
+            if sqlite3_step(insertStmt) != SQLITE_DONE {
                 throw StoreError.stepFailed("插入号码失败: \(num)")
+            }
+            sqlite3_reset(deleteIdentStmt)
+            sqlite3_bind_int64(deleteIdentStmt, 1, num)
+            if sqlite3_step(deleteIdentStmt) != SQLITE_DONE {
+                throw StoreError.stepFailed("清理互斥识别号码失败: \(num)")
             }
         }
     }
@@ -201,7 +211,10 @@ public final class CallDirectoryStore: @unchecked Sendable {
     public func insertIdentificationBatch(_ entries: [IdentificationEntry]) throws {
         guard let database = db, !entries.isEmpty else { return }
         var stmt: OpaquePointer?
-        let sql = "INSERT OR REPLACE INTO identification_numbers (phone_number, label) VALUES (?, ?);"
+        let sql = """
+        INSERT OR REPLACE INTO identification_numbers (phone_number, label)
+        SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM blocking_numbers WHERE phone_number = ?1);
+        """
         guard sqlite3_prepare_v2(database, sql, -1, &stmt, nil) == SQLITE_OK else {
             throw StoreError.prepareFailed(String(cString: sqlite3_errmsg(database)))
         }
@@ -217,44 +230,6 @@ public final class CallDirectoryStore: @unchecked Sendable {
             let step = sqlite3_step(stmt)
             if step != SQLITE_DONE {
                 throw StoreError.stepFailed("插入识别信息失败: \(entry.phoneNumber)")
-            }
-        }
-    }
-
-    public func deleteBlockingBatch(_ numbers: [Int64]) throws {
-        guard let database = db, !numbers.isEmpty else { return }
-        var stmt: OpaquePointer?
-        let sql = "DELETE FROM blocking_numbers WHERE phone_number = ?;"
-        guard sqlite3_prepare_v2(database, sql, -1, &stmt, nil) == SQLITE_OK else {
-            throw StoreError.prepareFailed(String(cString: sqlite3_errmsg(database)))
-        }
-        defer { sqlite3_finalize(stmt) }
-
-        for num in numbers {
-            sqlite3_reset(stmt)
-            sqlite3_bind_int64(stmt, 1, num)
-            let step = sqlite3_step(stmt)
-            if step != SQLITE_DONE {
-                throw StoreError.stepFailed("删除号码失败: \(num)")
-            }
-        }
-    }
-
-    public func deleteIdentificationBatch(_ numbers: [Int64]) throws {
-        guard let database = db, !numbers.isEmpty else { return }
-        var stmt: OpaquePointer?
-        let sql = "DELETE FROM identification_numbers WHERE phone_number = ?;"
-        guard sqlite3_prepare_v2(database, sql, -1, &stmt, nil) == SQLITE_OK else {
-            throw StoreError.prepareFailed(String(cString: sqlite3_errmsg(database)))
-        }
-        defer { sqlite3_finalize(stmt) }
-
-        for num in numbers {
-            sqlite3_reset(stmt)
-            sqlite3_bind_int64(stmt, 1, num)
-            let step = sqlite3_step(stmt)
-            if step != SQLITE_DONE {
-                throw StoreError.stepFailed("删除识别号码失败: \(num)")
             }
         }
     }
@@ -311,7 +286,7 @@ public final class CallDirectoryStore: @unchecked Sendable {
     }
 
     @discardableResult
-    public func addUserRule(_ rule: ActiveRuleItem, numbers: [Int64]? = nil) throws -> ActiveRuleItem {
+    public func addUserRule(_ rule: ActiveRuleItem) throws -> ActiveRuleItem {
         let pattern = PatternInput.resolved(rule.pattern)
         let entries = try ruleNumbers(pattern: pattern, action: rule.action)
         return try rulesTransaction {
@@ -334,10 +309,6 @@ public final class CallDirectoryStore: @unchecked Sendable {
             try materializeRules(full: rebuilding)
             return saved
         }
-    }
-
-    public func deleteUserRule(id: UUID, pattern: String, action: RuleActionType, numbers: [Int64]) throws {
-        try deleteUserRules(ids: [id])
     }
 
     public func deleteUserRules(ids: [UUID]) throws {
@@ -370,14 +341,6 @@ public final class CallDirectoryStore: @unchecked Sendable {
             }
         }
         return deleted
-    }
-
-    public func clearDeletedUserRule(id: UUID) throws {
-        try execute(sql: "DELETE FROM deleted_user_rules WHERE id = '\(id.uuidString)';")
-    }
-
-    public func clearDeletedUserRules(olderThan: Date) throws {
-        try execute(sql: "DELETE FROM deleted_user_rules WHERE deleted_at < \(olderThan.timeIntervalSince1970);")
     }
 
     @discardableResult
@@ -461,15 +424,24 @@ public final class CallDirectoryStore: @unchecked Sendable {
                 }
             }
             try withStatement("INSERT OR REPLACE INTO official_rule_numbers VALUES (0, ?, ?);") { stmt in
+                if !update.permitsBlocking {
+                    for number in update.addedBlocking ?? [] {
+                        sqlite3_bind_int64(stmt, 1, number)
+                        bind("待核验外呼号段", to: 2, in: stmt)
+                        try stepWrite(stmt)
+                    }
+                }
                 for entry in update.addedIdentifications ?? [] {
                     sqlite3_bind_int64(stmt, 1, entry.phone)
                     bind(entry.label, to: 2, in: stmt)
                     try stepWrite(stmt)
                 }
-                for number in update.addedBlocking ?? [] {
-                    sqlite3_bind_int64(stmt, 1, number)
-                    bind(update.permitsBlocking ? nil : "待核验外呼号段", to: 2, in: stmt)
-                    try stepWrite(stmt)
+                if update.permitsBlocking {
+                    for number in update.addedBlocking ?? [] {
+                        sqlite3_bind_int64(stmt, 1, number)
+                        bind(nil, to: 2, in: stmt)
+                        try stepWrite(stmt)
+                    }
                 }
             }
             try setMetadata(key: "cloud_rules_version", value: update.version)
@@ -556,18 +528,6 @@ public final class CallDirectoryStore: @unchecked Sendable {
                 bind(entry.label, to: 2, in: stmt)
                 try stepWrite(stmt)
             }
-        }
-    }
-
-    public func isHighRiskAutoBlockEnabled() -> Bool {
-        (try? getMetadata(key: "auto_block_high_risk")) == "true"
-    }
-
-    public func setHighRiskAutoBlock(enabled: Bool) throws {
-        try rulesTransaction {
-            _ = try prepareRuleSources()
-            try setMetadata(key: "auto_block_high_risk", value: enabled ? "true" : "false")
-            try materializeRules(full: true)
         }
     }
 
@@ -695,10 +655,7 @@ public final class CallDirectoryStore: @unchecked Sendable {
         let block = RuleActionType.block.rawValue
         let identify = RuleActionType.identify.rawValue
         let allow = RuleActionType.allow.rawValue
-        var strategyConditions = ProtectionStrategy.allCases.filter(isStrategyEnabled).map(\.conditionSQL)
-        if isHighRiskAutoBlockEnabled() {
-            strategyConditions.append("(phone_number BETWEEN 8695000000 AND 8695099999 OR phone_number BETWEEN 8695210000 AND 8695219999 OR phone_number BETWEEN 864000880000 AND 864000884999 OR phone_number BETWEEN 8617000000000 AND 8617000004999 OR phone_number BETWEEN 8617100000000 AND 8617100004999 OR label LIKE '%营销%' OR label LIKE '%推销%' OR label LIKE '%中介%')")
-        }
+        let strategyConditions = ProtectionStrategy.allCases.filter(isStrategyEnabled).map(\.conditionSQL)
         let strategyPredicate = strategyConditions.isEmpty ? "0" : strategyConditions.joined(separator: " OR ")
         try execute(sql: """
             CREATE TEMP TABLE IF NOT EXISTS resolved_rule_numbers (
@@ -891,11 +848,6 @@ public final class CallDirectoryStore: @unchecked Sendable {
         checkpoint()
     }
 
-    public func clearAllBlocking() throws {
-        try execute(sql: "DELETE FROM blocking_numbers; DELETE FROM user_blocking_numbers;")
-        checkpoint()
-    }
-
     public func countBlocking() -> Int {
         return queryCount(table: "blocking_numbers")
     }
@@ -908,29 +860,8 @@ public final class CallDirectoryStore: @unchecked Sendable {
         return contains(table: "blocking_numbers", number: number)
     }
 
-    public func containsUserBlocking(_ number: Int64) -> Bool {
-        return contains(table: "user_blocking_numbers", number: number)
-    }
-
     public func containsIdentification(_ number: Int64) -> Bool {
         return contains(table: identificationSource, number: number)
-    }
-
-    public func countUserBlocking() -> Int {
-        return queryCount(table: "user_blocking_numbers")
-    }
-
-    public func insertUserBlockingBatch(_ numbers: [Int64]) throws {
-        try insertPhoneNumbers(numbers, into: "user_blocking_numbers")
-    }
-
-    public func deleteUserBlockingBatch(_ numbers: [Int64]) throws {
-        try deletePhoneNumbers(numbers, from: "user_blocking_numbers")
-    }
-
-    /// Streams only user-requested hang-up numbers, strictly ascending.
-    public func streamUserBlockingNumbers(handler: (Int64) throws -> Void) throws {
-        try streamPhoneNumbers(from: "user_blocking_numbers", handler: handler)
     }
 
     /// Flushes WAL into the main sqlite file so a read-only extension process can see new rows.
@@ -960,58 +891,6 @@ public final class CallDirectoryStore: @unchecked Sendable {
             return Int(sqlite3_column_int64(stmt, 0))
         }
         return 0
-    }
-
-    private func insertPhoneNumbers(_ numbers: [Int64], into table: String) throws {
-        guard let database = db, !numbers.isEmpty else { return }
-        var stmt: OpaquePointer?
-        let sql = "INSERT OR IGNORE INTO \(table) (phone_number) VALUES (?);"
-        guard sqlite3_prepare_v2(database, sql, -1, &stmt, nil) == SQLITE_OK else {
-            throw StoreError.prepareFailed(String(cString: sqlite3_errmsg(database)))
-        }
-        defer { sqlite3_finalize(stmt) }
-        for num in numbers {
-            sqlite3_reset(stmt)
-            sqlite3_bind_int64(stmt, 1, num)
-            if sqlite3_step(stmt) != SQLITE_DONE {
-                throw StoreError.stepFailed("插入号码失败: \(num)")
-            }
-        }
-    }
-
-    private func deletePhoneNumbers(_ numbers: [Int64], from table: String) throws {
-        guard let database = db, !numbers.isEmpty else { return }
-        var stmt: OpaquePointer?
-        let sql = "DELETE FROM \(table) WHERE phone_number = ?;"
-        guard sqlite3_prepare_v2(database, sql, -1, &stmt, nil) == SQLITE_OK else {
-            throw StoreError.prepareFailed(String(cString: sqlite3_errmsg(database)))
-        }
-        defer { sqlite3_finalize(stmt) }
-        for num in numbers {
-            sqlite3_reset(stmt)
-            sqlite3_bind_int64(stmt, 1, num)
-            if sqlite3_step(stmt) != SQLITE_DONE {
-                throw StoreError.stepFailed("删除号码失败: \(num)")
-            }
-        }
-    }
-
-    private func streamPhoneNumbers(from table: String, handler: (Int64) throws -> Void) throws {
-        guard let database = db else {
-            throw StoreError.cannotOpenDatabase("数据库未连接")
-        }
-        var stmt: OpaquePointer?
-        let sql = "SELECT phone_number FROM \(table) ORDER BY phone_number ASC;"
-        guard sqlite3_prepare_v2(database, sql, -1, &stmt, nil) == SQLITE_OK else {
-            throw StoreError.prepareFailed(String(cString: sqlite3_errmsg(database)))
-        }
-        defer { sqlite3_finalize(stmt) }
-        while true {
-            let status = sqlite3_step(stmt)
-            if status == SQLITE_DONE { break }
-            guard status == SQLITE_ROW else { throw StoreError.stepFailed(String(cString: sqlite3_errmsg(database))) }
-            try handler(sqlite3_column_int64(stmt, 0))
-        }
     }
 
     // MARK: - Preset Protection Strategies
@@ -1162,16 +1041,6 @@ public enum ProtectionStrategy: String, CaseIterable, Identifiable, Sendable {
             return "((phone_number >= 862131000000 AND phone_number <= 862131019999) OR (phone_number >= 862151000000 AND phone_number <= 862151009999) OR (phone_number >= 862163500000 AND phone_number <= 862163509999) OR (phone_number >= 862180570000 AND phone_number <= 862180579999) OR (phone_number >= 861053000000 AND phone_number <= 861053019999) OR (phone_number >= 861056000000 AND phone_number <= 861056009999) OR (phone_number >= 8675533000000 AND phone_number <= 8675533019999) OR (phone_number >= 862038000000 AND phone_number <= 862038009999) OR (phone_number >= 8657126000000 AND phone_number <= 8657128029999) OR (phone_number >= 865526070000 AND phone_number <= 865526079999) OR (phone_number >= 862860000000 AND phone_number <= 862868009999) OR (phone_number >= 862787000000 AND phone_number <= 862787019999) OR (phone_number >= 862368000000 AND phone_number <= 862368029999))"
         case .blockOverseas:
             return "((phone_number >= 85200000000 AND phone_number <= 85299999999) OR (phone_number >= 886000000000 AND phone_number <= 886999999999))"
-        }
-    }
-
-    var restoreDefaultLabel: String {
-        switch self {
-        case .block95: return "商业金融外呼 (95号段)"
-        case .block400: return "商业推广外呼 (400号段)"
-        case .blockMVNO: return "虚商高危电销卡"
-        case .blockLandlines: return "推销中介座机"
-        case .blockOverseas: return "境外高危外呼/可疑来电"
         }
     }
 }

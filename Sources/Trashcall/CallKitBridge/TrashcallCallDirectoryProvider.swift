@@ -79,9 +79,6 @@ open class TrashcallCallDirectoryProvider: CXCallDirectoryProvider {
             case .identificationOnly:
                 report.blockingFed = 0
                 report.identificationFed = store.countIdentification()
-            case .userBlockingOnly:
-                report.blockingFed = store.countUserBlocking()
-                report.identificationFed = 0
             case .blockingOnly:
                 report.blockingFed = store.countBlocking()
                 report.identificationFed = 0

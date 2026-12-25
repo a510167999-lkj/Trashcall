@@ -10,7 +10,6 @@ public struct ExtensionRunReport: Codable, Sendable {
     public var blockingFed: Int
     public var identificationFed: Int
     public var feedKind: String
-    public var probedNumbers: [Int64]
     public var error: String?
     public var directoryRevision: String?
 
@@ -26,7 +25,6 @@ public struct ExtensionRunReport: Codable, Sendable {
         blockingFed: Int = 0,
         identificationFed: Int = 0,
         feedKind: String = CallDirectoryFeedKind.full.rawValue,
-        probedNumbers: [Int64] = [],
         error: String? = nil,
         directoryRevision: String? = nil
     ) {
@@ -37,7 +35,6 @@ public struct ExtensionRunReport: Codable, Sendable {
         self.blockingFed = blockingFed
         self.identificationFed = identificationFed
         self.feedKind = feedKind
-        self.probedNumbers = probedNumbers
         self.error = error
         self.directoryRevision = directoryRevision
     }

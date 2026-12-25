@@ -17,7 +17,7 @@
 | `App/Resources/Assets.xcassets/AppIcon.appiconset/` | 新图标 1024 RGB、无 alpha |
 | `project.yml` / `Trashcall.xcodeproj/project.pbxproj` | 扩展无 Resources 阶段、无 AppIcon |
 | `Sources/TrashcallTestRunner/main.swift` | 核心测试套件 |
-| `App/Resources/seed_database.sqlite` | ~3.4MB，blocking 40020，identification 397；不含 `18964046784` |
+| `App/Resources/seed_database.sqlite` | ~3.4MB，blocking 40020，identification 397；不含 `18912345678` |
 
 ## 依赖与约束
 
@@ -29,6 +29,6 @@
 
 ## 风险
 
-- 真机「自动挂断」无法在本机 CLI 闭环，只能用 Mock + SQLite 不变量证明注入路径。用户需重装后：设置里重新打开 Trashcall 开关，再用 `18964046784` 打入验证。
+- 真机「自动挂断」无法在本机 CLI 闭环，只能用 Mock + SQLite 不变量证明注入路径。用户需重装后：设置里重新打开 Trashcall 开关，再用 `18912345678` 打入验证。
 - iOS 设置图标有缓存；升 `CFBundleVersion` 后仍可能要关掉再打开扩展开关。
 - 增量改成 removeAll + 全量，reload 会比「只加 1 个号」慢，但 4 万条应在秒级。若以后号码上百万再做 delta 表。

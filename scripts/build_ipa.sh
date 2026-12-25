@@ -71,11 +71,13 @@ fi
 
 if [ -d "${STAGED_APP}/PlugIns/TrashcallCallDirectory.appex" ]; then
     codesign -s - --force --timestamp=none --generate-entitlement-der \
+        --entitlements "${REPO_ROOT}/Extensions/CallDirectory/CallDirectory.entitlements" \
         "${STAGED_APP}/PlugIns/TrashcallCallDirectory.appex"
 fi
 
 if [ -d "${STAGED_APP}/PlugIns/TrashcallBlockDirectory.appex" ]; then
     codesign -s - --force --timestamp=none --generate-entitlement-der \
+        --entitlements "${REPO_ROOT}/Extensions/BlockDirectory/BlockDirectory.entitlements" \
         "${STAGED_APP}/PlugIns/TrashcallBlockDirectory.appex"
 fi
 

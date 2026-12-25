@@ -483,8 +483,8 @@ public struct TrashcallDashboardView: View {
                     } else {
                         ForEach(activeRules) { rule in
                             HStack(spacing: 12) {
-                                Image(systemName: rule.action == .block ? "nosign" : "tag.fill")
-                                    .foregroundColor(rule.action == .block ? .red : .blue)
+                                Image(systemName: rule.action == .block ? "nosign" : (rule.action == .allow ? "checkmark.shield" : "tag.fill"))
+                                    .foregroundColor(rule.action == .block ? .red : (rule.action == .allow ? .green : .blue))
                                     .font(.title3)
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(rule.pattern)
@@ -686,11 +686,13 @@ public struct TrashcallDashboardView: View {
                 } catch {
                     errorMessage = "初始化本地规则失败：\(error.localizedDescription)"
                     isSyncing = false
+                    await updateICloudStatus()
                     return
                 }
                 await refreshStatus()
                 isSyncing = false
                 appReady = true
+                await updateICloudStatus()
 
                 if needsActivation {
                     _ = await reloadEnabledExtensions()
@@ -1058,13 +1060,20 @@ public struct TrashcallDashboardView: View {
     }
 
     private func syncICloudRules(showNotice: Bool) async {
-        guard let store = getStore(readOnly: false) else {
-            if showNotice { errorMessage = "无法打开本地规则库。" }
-            return
+        let before: String?
+        let result: CloudSyncResult
+        let after: String?
+        do {
+            guard let store = getStore(readOnly: false) else {
+                if showNotice { errorMessage = "无法打开本地规则库。" }
+                await updateICloudStatus()
+                return
+            }
+            defer { store.close() }
+            before = try? store.getMetadata(key: "directory_revision")
+            result = await CloudKitSyncService.shared.sync(store: store)
+            after = try? store.getMetadata(key: "directory_revision")
         }
-        let before = try? store.getMetadata(key: "directory_revision")
-        let result = await CloudKitSyncService.shared.sync(store: store)
-        let after = try? store.getMetadata(key: "directory_revision")
 
         if showNotice {
             if result.isSuccess {

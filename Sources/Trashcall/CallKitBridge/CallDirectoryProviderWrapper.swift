@@ -104,8 +104,6 @@ public final class MockCallDirectoryContext: CallDirectoryContextProtocol, @unch
 public enum CallDirectoryFeedKind: String, Sendable {
     /// Bulk labels only. Also clears any blocking this extension previously registered.
     case identificationOnly
-    /// User-requested hang-up numbers only. No identification entries.
-    case userBlockingOnly
     /// Everything registered for hang-up (user rules + preset strategies). No identification entries.
     case blockingOnly
     /// Tests / legacy: both lists in one request. Do NOT use in production on iOS 26+.
@@ -142,10 +140,6 @@ public struct CallDirectoryFeeder: Sendable {
                     label: entry.label
                 )
             }
-        case .userBlockingOnly:
-            try store.streamUserBlockingNumbers { phoneNumber in
-                context.addBlockingEntry(withNextSequentialPhoneNumber: phoneNumber)
-            }
         case .blockingOnly:
             try store.streamBlockingNumbers { phoneNumber in
                 context.addBlockingEntry(withNextSequentialPhoneNumber: phoneNumber)
@@ -160,30 +154,6 @@ public struct CallDirectoryFeeder: Sendable {
                     label: entry.label
                 )
             }
-        }
-
-        context.completeRequest()
-    }
-
-    /// Feeds an incremental delta package into the context.
-    public func feedIncremental(delta: DeltaPackage, into context: CallDirectoryContextProtocol) {
-        // Removals first (order does not strictly matter according to Apple docs, but removals must precede adds)
-        for num in delta.removedBlocking {
-            context.removeBlockingEntry(withPhoneNumber: num)
-        }
-        for num in delta.removedIdentification {
-            context.removeIdentificationEntry(withPhoneNumber: num)
-        }
-
-        // Additions MUST be in strictly ascending order
-        for num in delta.addedBlocking {
-            context.addBlockingEntry(withNextSequentialPhoneNumber: num)
-        }
-        for entry in delta.addedIdentification {
-            context.addIdentificationEntry(
-                withNextSequentialPhoneNumber: entry.phoneNumber,
-                label: entry.label
-            )
         }
 
         context.completeRequest()

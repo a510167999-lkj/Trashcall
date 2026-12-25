@@ -53,25 +53,4 @@ public struct IncrementalEngine: Sendable {
 
         return (toRemove.sorted(), toAdd.sorted())
     }
-
-    /// Computes a complete DeltaPackage between snapshots.
-    public static func generateDelta(
-        version: String,
-        oldBlocking: Set<Int64>,
-        newBlocking: Set<Int64>,
-        oldIdentification: [Int64: String],
-        newIdentification: [Int64: String]
-    ) -> DeltaPackage {
-        let (removedBlock, addedBlock) = computeBlockingDiff(oldSet: oldBlocking, newSet: newBlocking)
-        let (removedIdent, addedIdent) = computeIdentificationDiff(oldMap: oldIdentification, newMap: newIdentification)
-
-        return DeltaPackage(
-            version: version,
-            isFullSnapshot: false,
-            removedBlocking: removedBlock,
-            addedBlocking: addedBlock,
-            removedIdentification: removedIdent,
-            addedIdentification: addedIdent
-        )
-    }
 }
