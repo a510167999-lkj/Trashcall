@@ -25,11 +25,16 @@ public struct AddBlockNumberIntent: AppIntent {
             return .result(dialog: "请输入有效的电话号码")
         }
 
-        let store = CallDirectoryStore(databaseURL: DatabaseBootstrap.databaseURL())
-        try store.open(readOnly: false)
-        try store.initializeSchema()
+        let dbURL = DatabaseBootstrap.databaseURL()
+        let rule: ActiveRuleItem
+        do {
+            let store = CallDirectoryStore(databaseURL: dbURL)
+            try store.open(readOnly: false)
+            defer { store.close() }
+            try store.initializeSchema()
+            rule = try store.addUserRule(ActiveRuleItem(pattern: trimmed, action: .block))
+        }
 
-        let rule = try store.addUserRule(ActiveRuleItem(pattern: trimmed, action: .block))
         let managers = TrashcallExtensionID.all.map(CallDirectoryManagerService.init(extensionBundleIdentifier:))
         var pending = false
         for manager in managers {
@@ -44,9 +49,12 @@ public struct AddBlockNumberIntent: AppIntent {
             }
         }
         #if os(iOS)
-        let revision = try store.getMetadata(key: "directory_revision")
+        let verifyStore = CallDirectoryStore(databaseURL: dbURL)
+        try verifyStore.open(readOnly: true)
+        defer { verifyStore.close() }
+        let revision = try verifyStore.getMetadata(key: "directory_revision")
         for manager in managers {
-            let accepted = try store.getMetadata(key: CallDirectoryManagerService.acceptedRevisionKey(manager.extensionBundleIdentifier))
+            let accepted = try verifyStore.getMetadata(key: CallDirectoryManagerService.acceptedRevisionKey(manager.extensionBundleIdentifier))
             pending = pending || revision == nil || accepted != revision
         }
         #endif
@@ -77,6 +85,7 @@ public struct DiagnoseNumberIntent: AppIntent {
     public func perform() async throws -> some IntentResult & ProvidesDialog {
         let store = CallDirectoryStore(databaseURL: DatabaseBootstrap.databaseURL())
         try store.open(readOnly: true)
+        defer { store.close() }
         let result = store.diagnose(input: phoneNumber)
         return .result(dialog: "\(result.title)：\(result.message)")
     }

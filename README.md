@@ -50,3 +50,14 @@ Trashcall 是一款面向现代化 iOS 平台（支持 iOS 17 / 18 及更高版�
 - 运行 `swift run TrashcallTestRunner` 执行离线回归。设置 `TRASHCALL_TEST_LIVE_RULES=1` 可另外检查在线规则地址。
 - 私有识别库可以用 `python3 scripts/merge_local_identification.py <本地号码导出.sqlite> <本地构建目录/seed_database.sqlite>` 生成。将该文件放进独立构建目录的 `App/Resources` 后构建。补充标签只在现有规则没有标签时使用，不参加预设挂断策略。
 - Xcode 构建中主 App 与两个扩展共同使用 `App/TrashcallXcode.entitlements`。旁加载脚本继续使用原有的签名文件。支持 iCloud 的分发版本需为主 App 配置 CloudKit 容器与相应描述文件。
+
+---
+
+## 📜 开源许可证与源码保护声明
+
+本项目采用 **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)** 许可证开源。
+
+为了保护开源成果与创作者权益，依据 GPL-3.0 第 7 条，本项目包含以下保护条款：
+1. **商标与品牌保护**：本项目的名称 "Trashcall"、应用图标、UI 设计及视觉元素均为原创设计，未经书面授权，不得用于商业品牌的衍生使用。
+2. **禁止未经授权的应用商店二次分发**：禁止任何个人或组织在未做实质性技术变更的情况下，将本项目的源代码直接打包、换皮并在 Apple App Store 或其他应用商店上架或用于商业变现。
+3. **后端与云服务保护**：官方内置的云端更新端点与服务资源仅供官方版本使用，衍生版本或二次分发版请自行搭建和配置独立的规则服务器。

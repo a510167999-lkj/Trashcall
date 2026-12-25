@@ -141,23 +141,4 @@ public struct RuleExpander: Sendable {
 
         return .closedRanges(ranges.sorted { $0.start < $1.start })
     }
-
-    /// Expands a NumberPattern into discrete numbers.
-    public func expand(_ pattern: NumberPattern, defaultCountryCode: Int = 86) throws -> [PhoneNumber] {
-        switch pattern {
-        case .exact(let number):
-            return [number]
-        case .range(let start, let end):
-            guard start.rawValue <= end.rawValue else {
-                throw RuleExpansionError.invalidRange(start: start.rawValue, end: end.rawValue)
-            }
-            let count = end.rawValue - start.rawValue + 1
-            guard count <= maxAllowedNumbersPerRule else {
-                throw RuleExpansionError.patternTooBroad(estimatedCount: count, maximumAllowed: maxAllowedNumbersPerRule)
-            }
-            return (start.rawValue...end.rawValue).map { PhoneNumber(rawValue: $0) }
-        case .wildcard(let template):
-            return try expandWildcard(template, defaultCountryCode: defaultCountryCode)
-        }
-    }
 }

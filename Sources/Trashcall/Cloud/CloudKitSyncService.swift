@@ -274,19 +274,15 @@ public final class CloudKitSyncService: @unchecked Sendable {
         }
     }
 
-    private static var hasRuntimeCloudKitEntitlements: Bool {
-        hasRequiredCloudKitEntitlements(
-            containerIdentifiers: currentEntitlementValues(
-                for: "com.apple.developer.icloud-container-identifiers"
-            ),
-            services: currentEntitlementValues(for: "com.apple.developer.icloud-services")
-        )
-    }
-
     /// `CKContainer` fatally traps (`SIGTRAP`) when the CloudKit container is
-    /// missing from the profile, so this must not fall back to initializing CloudKit.
-    private static func currentEntitlementValues(for key: String) -> [String] {
-        SignedEntitlements.values(for: key)
+    /// missing from the signed Mach-O binary or provisioning profile, so this
+    /// must never fall back to initializing CloudKit.
+    private static var hasRuntimeCloudKitEntitlements: Bool {
+        SignedEntitlements.allowsCloudKit(
+            executable: SignedEntitlements.executableEntitlements(),
+            provisioningProfile: SignedEntitlements.provisioningProfileEntitlements(),
+            validator: hasRequiredCloudKitEntitlements
+        )
     }
 
     private func getContainer() -> CKContainer {

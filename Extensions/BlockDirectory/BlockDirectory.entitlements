@@ -4,6 +4,8 @@
 <dict>
     <key>com.apple.security.application-groups</key>
     <array>
+        <string>group.0294e79a001ad3e1.1</string>
+        <string>group.0294e79a001ad3e1.5</string>
         <string>group.com.trashcall.shared</string>
     </array>
 </dict>

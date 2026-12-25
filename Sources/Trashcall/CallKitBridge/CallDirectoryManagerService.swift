@@ -220,6 +220,7 @@ public final class CallDirectoryManagerService: Sendable {
               report.at >= startedAt, report.error == nil, let revision = report.directoryRevision else { return }
         let store = CallDirectoryStore(databaseURL: DatabaseBootstrap.databaseURL())
         try store.open(createIfNeeded: false)
+        defer { store.close() }
         try store.setMetadata(key: Self.acceptedRevisionKey(extensionBundleIdentifier), value: revision)
     }
 
@@ -244,15 +245,6 @@ public final class CallDirectoryManagerService: Sendable {
         let domain = nsError.domain.lowercased()
         guard domain.contains("calldirectory") || domain.contains("callkit") else { return false }
         return nsError.code == 2 || nsError.code == 7
-    }
-
-    /// Backwards-compatible alias for `isTransientLoadingError`.
-    public func isCurrentlyLoading(_ error: Error) -> Bool {
-        return isTransientLoadingError(error)
-    }
-    #else
-    public func isCurrentlyLoading(_ error: Error) -> Bool {
-        return false
     }
     #endif
 }

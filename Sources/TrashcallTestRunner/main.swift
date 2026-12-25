@@ -171,7 +171,7 @@ func runSuite() async {
             count: numbers.count
         )
 
-        try store.addUserRule(rule, numbers: numbers)
+        try store.addUserRule(rule)
         assert(store.countIdentification() == 2000, "Identification numbers should have been inserted (dual form)")
         assert(store.countBlocking() == 0)
 
@@ -180,7 +180,7 @@ func runSuite() async {
         assert(fetchedRules.first?.pattern == "95211***")
         assert(fetchedRules.first?.action == .identify)
 
-        try store.deleteUserRule(id: rule.id, pattern: rule.pattern, action: rule.action, numbers: numbers)
+        try store.deleteUserRules(ids: [rule.id])
         assert(store.countIdentification() == 0, "Identification numbers should be cleaned up")
         let remainingRules = try store.getUserRules()
         assert(remainingRules.isEmpty, "User rules table should be empty")
@@ -227,8 +227,7 @@ func runSuite() async {
         try store.open()
         try store.initializeSchema()
         try store.addUserRule(
-            ActiveRuleItem(pattern: "18912345678", action: .identify, label: "测试", count: 2),
-            numbers: exactForms
+            ActiveRuleItem(pattern: "18912345678", action: .identify, label: "测试", count: 2)
         )
         assert(store.containsIdentification(18912345678), "WHY: user-added 189 must persist in the live DB")
         assert(store.containsIdentification(8618912345678))
@@ -350,7 +349,7 @@ func runSuite() async {
             action: .block,
             count: blockForms.count
         )
-        try store.addUserRule(blockRule, numbers: blockForms)
+        try store.addUserRule(blockRule)
 
         assert(store.countBlocking() == 2)
         assert(store.containsBlocking(18912345678))
@@ -374,7 +373,7 @@ func runSuite() async {
             label: "重新标记为好友",
             count: blockForms.count
         )
-        try store.addUserRule(identifyRule, numbers: blockForms)
+        try store.addUserRule(identifyRule)
         assert(store.countBlocking() == 0, "Blocking should be cleared after switching to identify")
         assert(store.containsIdentification(18912345678))
     }
@@ -460,7 +459,7 @@ func runSuite() async {
         // 2. Add user block rule
         let forms = PhoneNumber.callKitEntries("18912345678").map(\.rawValue)
         let blockRule = ActiveRuleItem(pattern: "18912345678", action: .block, count: forms.count)
-        try store.addUserRule(blockRule, numbers: forms)
+        try store.addUserRule(blockRule)
 
         // Diagnosis 1: Blocked number
         let diag1 = store.diagnose(input: "18912345678")
@@ -550,7 +549,7 @@ func runSuite() async {
             label: nil,
             count: 1
         )
-        try store.addUserRule(userRule, numbers: [8613912345678])
+        try store.addUserRule(userRule)
 
         let payload = RemoteDatabaseUpdate(
             version: "2026.09.10.v1",
@@ -636,7 +635,7 @@ func runSuite() async {
         defer { store.close() }
 
         let rule1 = ActiveRuleItem(pattern: "13800138000", action: .block, count: 2)
-        try store.addUserRule(rule1, numbers: [13800138000, 8613800138000])
+        try store.addUserRule(rule1)
 
         let initialRules = try store.getUserRules()
         assert(initialRules.count == 1)
@@ -644,14 +643,14 @@ func runSuite() async {
         assert(initialDeleted.isEmpty)
 
         // Delete rule -> must write tombstone
-        try store.deleteUserRule(id: rule1.id, pattern: rule1.pattern, action: rule1.action, numbers: [13800138000, 8613800138000])
+        try store.deleteUserRules(ids: [rule1.id])
         let rulesAfterDelete = try store.getUserRules()
         assert(rulesAfterDelete.isEmpty)
         let deletedIDs = try store.getDeletedUserRuleIDs()
         assert(deletedIDs == [rule1.id], "Tombstone must contain deleted rule id")
 
         // Re-add rule -> tombstone must be cleared
-        try store.addUserRule(rule1, numbers: [13800138000, 8613800138000])
+        try store.addUserRule(rule1)
         let rulesAfterReadd = try store.getUserRules()
         assert(rulesAfterReadd.count == 1)
         let deletedAfterReadd = try store.getDeletedUserRuleIDs()
@@ -671,9 +670,7 @@ func runSuite() async {
 
         // Local has ruleA
         let ruleA = ActiveRuleItem(pattern: "05712801****", action: .block, count: 2000)
-        let expander = RuleExpander()
-        let numbersA = try expander.expandWildcard(ruleA.pattern).map(\.rawValue)
-        try store.addUserRule(ruleA, numbers: numbersA)
+        try store.addUserRule(ruleA)
 
         // Incoming from cloud: ruleB (new) and ruleA (cloud requested deletion)
         let ruleB = ActiveRuleItem(pattern: "0213470****", action: .identify, label: "上海骚扰", count: 2000)
@@ -816,6 +813,157 @@ func runSuite() async {
         assert(content.contains("find \"${STAGED_APP}\" -name \"*.mobileprovision\" -delete"), "Must strip stale mobileprovision files")
         assert(content.contains("rm -f \"${DESKTOP_IPA}\" \"${ROOT_IPA}\""), "Must remove old IPA before zipping to avoid stale payload merging")
         assert(content.contains("--generate-entitlement-der"), "Must include --generate-entitlement-der for iOS 15+ codesign compatibility")
+        assert(content.contains("Extensions/CallDirectory/CallDirectory.entitlements"), "Must stamp App Group entitlements on identification extension")
+        assert(content.contains("Extensions/BlockDirectory/BlockDirectory.entitlements"), "Must stamp App Group entitlements on blocking extension")
+    }
+
+    await testAsync("SignedEntitlements parses Mach-O LC_CODE_SIGNATURE and blocks CKContainer trap without binary entitlement") {
+        let xml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>com.apple.security.application-groups</key>
+            <array><string>group.0294e79a001ad3e1.1</string></array>
+        </dict>
+        </plist>
+        """.data(using: .utf8)!
+
+        func appendU32LE(_ v: UInt32, to d: inout Data) {
+            var le = v.littleEndian
+            withUnsafeBytes(of: &le) { d.append(contentsOf: $0) }
+        }
+        func appendU32BE(_ v: UInt32, to d: inout Data) {
+            var be = v.bigEndian
+            withUnsafeBytes(of: &be) { d.append(contentsOf: $0) }
+        }
+
+        // Build minimal 64-bit Mach-O with 1 LC_CODE_SIGNATURE command pointing to SuperBlob + 0xfade7171 slot
+        var entBlob = Data()
+        appendU32BE(0xfade_7171, to: &entBlob)
+        appendU32BE(UInt32(8 + xml.count), to: &entBlob)
+        entBlob.append(xml)
+
+        var superBlob = Data()
+        appendU32BE(0xfade_0cc0, to: &superBlob)
+        appendU32BE(UInt32(20 + entBlob.count), to: &superBlob)
+        appendU32BE(1, to: &superBlob)
+        appendU32BE(5, to: &superBlob) // CSSLOT_ENTITLEMENTS
+        appendU32BE(20, to: &superBlob)
+        superBlob.append(entBlob)
+
+        var machO = Data()
+        appendU32LE(0xfeed_facf, to: &machO) // MH_MAGIC_64
+        appendU32LE(0x0100_000c, to: &machO) // CPU_TYPE_ARM64
+        appendU32LE(0, to: &machO)
+        appendU32LE(2, to: &machO) // MH_EXECUTE
+        appendU32LE(1, to: &machO) // ncmds = 1
+        appendU32LE(16, to: &machO) // sizeofcmds = 16
+        appendU32LE(0, to: &machO)
+        appendU32LE(0, to: &machO)
+        // linkedit_data_command (LC_CODE_SIGNATURE = 0x1d, cmdsize = 16)
+        appendU32LE(0x1d, to: &machO)
+        appendU32LE(16, to: &machO)
+        appendU32LE(48, to: &machO) // dataoff = 32 + 16
+        appendU32LE(UInt32(superBlob.count), to: &machO)
+        machO.append(superBlob)
+
+        let parsed = SignedEntitlements.executableEntitlements(from: machO)
+        assert(parsed != nil, "Must extract XML entitlements from Mach-O LC_CODE_SIGNATURE")
+        assert(SignedEntitlements.extractStrings(for: "com.apple.security.application-groups", in: parsed!) == ["group.0294e79a001ad3e1.1"])
+
+        let cloudKitDict: [String: Any] = [
+            "com.apple.developer.icloud-container-identifiers": ["iCloud.com.trashcall.app"],
+            "com.apple.developer.icloud-services": ["CloudKit"]
+        ]
+        let wildcardNoContainerProfile: [String: Any] = [
+            "com.apple.developer.icloud-container-identifiers": [String](),
+            "com.apple.developer.icloud-services": "*"
+        ]
+
+        // 1. Binary lacks CloudKit, even if provisioning profile allows CloudKit -> MUST reject (prevents SIGTRAP)
+        assert(!SignedEntitlements.allowsCloudKit(
+            executable: parsed,
+            provisioningProfile: cloudKitDict,
+            validator: CloudKitSyncService.hasRequiredCloudKitEntitlements
+        ))
+        // 2. Binary is unsigned (nil) -> MUST reject
+        assert(!SignedEntitlements.allowsCloudKit(
+            executable: nil,
+            provisioningProfile: cloudKitDict,
+            validator: CloudKitSyncService.hasRequiredCloudKitEntitlements
+        ))
+        // 3. Binary has CloudKit, but sideload provisioning profile lacks container -> MUST reject
+        assert(!SignedEntitlements.allowsCloudKit(
+            executable: cloudKitDict,
+            provisioningProfile: wildcardNoContainerProfile,
+            validator: CloudKitSyncService.hasRequiredCloudKitEntitlements
+        ))
+        // 4. App Store / Simulator (no embedded.mobileprovision) with CloudKit-signed Mach-O -> MUST allow
+        assert(SignedEntitlements.allowsCloudKit(
+            executable: cloudKitDict,
+            provisioningProfile: nil,
+            validator: CloudKitSyncService.hasRequiredCloudKitEntitlements
+        ))
+        // 5. Paid Development / TestFlight with both Mach-O and profile entitled -> MUST allow
+        assert(SignedEntitlements.allowsCloudKit(
+            executable: cloudKitDict,
+            provisioningProfile: cloudKitDict,
+            validator: CloudKitSyncService.hasRequiredCloudKitEntitlements
+        ))
+
+        // Unsigned test runner binary must gracefully report .notConfigured without trapping
+        let status = await CloudKitSyncService.shared.getAccountStatus()
+        assert(status == .notConfigured || status == .notSupported)
+    }
+
+    test("Direct batch mutations and unverified official snapshots preserve strict block/identify mutual exclusivity") {
+        try withRulesStore { store in
+            let overlap: Int64 = 862131010000
+            let onlyIdent: Int64 = 862131010001
+            try store.replaceAll(
+                blocking: [overlap],
+                identifications: [
+                    .init(phoneNumber: overlap, label: "不应共存标签"),
+                    .init(phoneNumber: onlyIdent, label: "仅识别标签")
+                ],
+                version: "batch-exclusivity"
+            )
+            assert(store.containsBlocking(overlap) && !store.containsIdentification(overlap))
+            assert(!store.containsBlocking(onlyIdent) && store.containsIdentification(onlyIdent))
+
+            // Blocking batch insertion must evict existing identification entry
+            try store.insertBlockingBatch([onlyIdent])
+            assert(store.containsBlocking(onlyIdent) && !store.containsIdentification(onlyIdent))
+
+            // Identification batch insertion must not coexist with existing blocking entry
+            try store.insertIdentificationBatch([.init(phoneNumber: onlyIdent, label: "重复打标")])
+            assert(store.containsBlocking(onlyIdent) && !store.containsIdentification(onlyIdent))
+        }
+
+        try withRulesStore { store in
+            let phone: Int64 = 862195512
+            // Unverified blocking_verified=false snapshot must NOT clobber explicit identification label
+            let unverified = RemoteDatabaseUpdate(
+                version: "rules.unverified",
+                addedBlocking: [phone],
+                addedIdentifications: [.init(phone: phone, label: "上海银行客服")],
+                blockingVerified: false
+            )
+            try DatabaseUpdateService.shared.applyUpdate(unverified, to: store)
+            assert(!store.containsBlocking(phone))
+            assert(store.diagnose(input: "02195512") == .identified(label: "上海银行客服"))
+
+            // Verified blocking_verified=true snapshot must move number exclusively into blocking
+            let verified = RemoteDatabaseUpdate(
+                version: "rules.verified",
+                addedBlocking: [phone],
+                addedIdentifications: [.init(phone: phone, label: "上海银行客服")],
+                blockingVerified: true
+            )
+            try DatabaseUpdateService.shared.applyUpdate(verified, to: store)
+            assert(store.containsBlocking(phone) && !store.containsIdentification(phone))
+        }
     }
 
     func withRulesStore(_ body: (CallDirectoryStore) throws -> Void) throws {
